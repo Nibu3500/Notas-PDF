@@ -231,13 +231,39 @@ async function carregarOcr(slot){await carregarBiblioteca();if(!workers[slot])wo
 function girar(c,d){if(!d)return c;const o=document.createElement('canvas'),q=d%180!==0;
   o.width=q?c.height:c.width;o.height=q?c.width:c.height;
   const x=o.getContext('2d');x.translate(o.width/2,o.height/2);x.rotate(d*Math.PI/180);x.drawImage(c,-c.width/2,-c.height/2);return o}
+function normalizarNumeroOrc(n){
+  const curto=n.replace(/^0+/,'');
+  return curto.length===4?curto:n;
+}
 function acharNum(txt){
-  // Mapa da Carga: "Orçamento 265942" (OCR às vezes lê "Orcamento"/"Orgamento").
-  // Ordem de Separação: "Pedido: 266276" (ignora "Peso Total do Pedido").
-  for(const [t,re] of [['orc',/Or.{0,2}amento[\s:;.,|_-]{0,4}(\d{5,8})\b/gi],['ped',/Ped\w{1,3}\s*[:;.,]?\s*(\d{5,8})\b/gi]]){
+  // Mapa da Carga: orçamento de 4 a 8 dígitos. Ordem de Separação: pedido de 5 a 8.
+  for(const [t,re] of [['orc',/Or.{0,2}amento[\s:;.,|_-]{0,4}(\d{4,8})\b/gi],['ped',/Ped\w{1,3}\s*[:;.,]?\s*(\d{5,8})\b/gi]]){
     for(const m of txt.matchAll(re)){
-      if(!/do\s*$/i.test(txt.slice(Math.max(0,m.index-4),m.index)))return{n:m[1],t}}}
-  return null}
+      const antes=txt.slice(Math.max(0,m.index-4),m.index);
+      const linha=txt.slice(txt.lastIndexOf('\n',m.index-1)+1,m.index);
+      if(/do\s*$/i.test(antes)||/Observa/i.test(linha))continue;
+      return{n:t==='orc'?normalizarNumeroOrc(m[1]):m[1],t};
+    }
+  }
+  return null;
+}
+function acharFiscal(txt){
+  const m=txt.match(/Nota\s*Fiscal(?:\s*[\/\\|]\s*\S+)?\s*[:;.,]?\s*(\d{4,8})\s*[\/\\|]\s*\d/i);
+  return m?normalizarNumeroOrc(m[1]):null;
+}
+function escolherAcordo(S,T){
+  const temTexto=n=>[...S[n]].some(f=>f.startsWith('p'));
+  for(const n in S){
+    if(S[n].size<2)continue;
+    if(n.length===4){
+      // Evita aprovar quatro dígitos cortados de um orçamento maior.
+      if(T[n]!=='orc'||!temTexto(n))continue;
+      if(Object.keys(S).some(k=>k!==n&&temTexto(k)))continue;
+    }
+    return n;
+  }
+  return null;
+}
 function reduzir(c,m){const k=Math.min(1,m/Math.max(c.width,c.height));if(k===1)return c;
   const o=document.createElement('canvas');o.width=Math.round(c.width*k);o.height=Math.round(c.height*k);o.getContext('2d').drawImage(c,0,0,o.width,o.height);return o}
 function acharRotulo(ws){
@@ -279,19 +305,19 @@ async function votarDigitos(w,fr,k,L,prog){
     for(const H of [70,110])for(const bin of [false,true]){
       prog("Conferindo dígitos");const tmp=preparar(fr,sx,sy,sw,sh,H,bin);let data;try{({data}=await w.recognize(tmp))}finally{clearCanvas(tmp)}
       const d=data.text.replace(/\D/g,'').replace(/^0+/,'');
-      if(d.length>=5&&d.length<=8)votos.push(d)}}
+      if(d.length>=(L.t==='orc'?4:5)&&d.length<=8)votos.push(d)}}
   await w.setParameters({tessedit_char_whitelist:''});
   return votos}
 async function lerNumero(g,prog,w){
   const full=await abrir(g.file,4000);
   const S={},T={},frs={};let s1;try{
   const add=(n,f,t)=>{(S[n]||(S[n]=new Set())).add(f);if(t)T[n]=t};
-  const acordo=()=>{for(const n in S)if(S[n].size>=2)return n;return null};
+  const acordo=()=>escolherAcordo(S,T);
   const fim=(n,d)=>({n,t:T[n]||'orc',d,c:'alta'});
   const rec=async(c,d,psm,id)=>{
     prog("Reconhecendo número");await w.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:''});
     const r=girar(c,d),width=r.width;let data;try{({data}=await w.recognize(r))}finally{if(r!==c)clearCanvas(r)}
-    const m=data.text.match(/Nota\s*Fiscal\S*\s*[:;.,]?\s*(\d{5,8})\s*[\/\\|]\s*\d/i);if(m)add(m[1],'nf','orc');
+    const nf=acharFiscal(data.text);if(nf)add(nf,'nf','orc');
     const f=acharNum(data.text);if(f)add(f.n,'p'+id,f.t);
     return{data,width,conf:data.confidence}};
   const recReduced=async(m,d,psm,id)=>{const c=reduzir(full,m);try{return await rec(c,d,psm,id)}finally{if(c!==full)clearCanvas(c)}};
